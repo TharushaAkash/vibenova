@@ -1,0 +1,6 @@
+-keepattributes *Annotation*, InnerClasses, Signature
+-dontwarn kotlinx.serialization.**
+-keepclassmembers class kotlinx.serialization.json.** { *; }
+-keep,includedescriptorclasses class com.vibenova.app.**$$serializer { *; }
+-keepclassmembers class com.vibenova.app.** { *** Companion; }
+-keepclasseswithmembers class com.vibenova.app.** { kotlinx.serialization.KSerializer serializer(...); }

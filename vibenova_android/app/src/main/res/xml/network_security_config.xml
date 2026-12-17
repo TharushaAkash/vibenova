@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Enforce strict HTTPS for all internet APIs -->
+    <base-config cleartextTrafficPermitted="false" />
+    <!-- Allow local LAN HTTP strictly for VibeJam peer-to-peer sessions on Wi-Fi -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

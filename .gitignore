@@ -56,3 +56,6 @@ vibenova_android/app/build/
 # Raw reference screenshots (mockups live in docs/mockups/)
 SS/
 git ss/
+
+# Cloudflare Wrangler local cache
+.wrangler/

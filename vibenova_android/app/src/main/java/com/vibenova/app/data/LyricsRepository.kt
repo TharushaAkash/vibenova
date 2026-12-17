@@ -93,18 +93,16 @@ class LyricsRepository(private val okHttp: OkHttpClient) {
             ?: withTimeoutOrNull(25000L) { runCatching { fetchFromGeminiAi(cleanTitle, cleanArtist, durationSec) }.getOrNull() }
     }
 
+    private val workerGeminiEndpoint = "https://vibenova-ai-proxy.tharushaakasha22.workers.dev/gemini"
+
     /**
-     * Gemini AI Lyrics fallback using verified live 2026 models
-     * (`gemini-3.5-flash-lite` -> `gemini-flash-latest` -> `gemma-4-26b-a4b-it`).
-     * Uses the track's duration to generate timed `[mm:ss]` LRC lines when possible!
+     * Gemini AI Lyrics fallback via Cloudflare Worker proxy (zero API keys in APK!).
      */
     suspend fun fetchFromGeminiAi(
         title: String,
         artist: String,
         durationSec: Int? = null,
     ): LyricsResult? = withContext(Dispatchers.IO) {
-        val apiKey = BuildConfig.GEMINI_API_KEY
-        if (apiKey.isBlank()) return@withContext null
         val durHint = if (durationSec != null && durationSec > 10) {
             val m = durationSec / 60
             val s = durationSec % 60
@@ -195,50 +193,43 @@ class LyricsRepository(private val okHttp: OkHttpClient) {
      * Sinhala/Tamil/Hindi/English singing!
      */
     suspend fun identifySongFromAudioWav(wavBytes: ByteArray): String? = withContext(Dispatchers.IO) {
-        val apiKey = BuildConfig.GEMINI_API_KEY
-        if (apiKey.isBlank() || wavBytes.size < 4000) return@withContext null
+        if (wavBytes.size < 4000) return@withContext null
         val b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
         val promptText = "Listen carefully to this audio recording of music (it may be a song playing from a speaker, singing, or humming in English, Sinhala, Tamil, Hindi, or any language). " +
             "Identify the exact Song Title and Artist Name. " +
             "If you recognize the song, reply with ONLY: Song Title - Artist Name (one single line, no extra text). " +
             "If it is silence, noise, or you cannot identify the song, reply with ONLY: UNKNOWN"
         val escapedPrompt = promptText.replace("\\", "\\\\").replace("\"", "\\\"")
-        val body = """{"contents":[{"role":"user","parts":[{"text":"$escapedPrompt"},{"inline_data":{"mime_type":"audio/wav","data":"$b64"}}]}],"generationConfig":{"temperature":0.1}}"""
-        val models = listOf(
-            "gemini-3.6-flash",
-            "gemini-3-flash-preview",
-            "gemini-3.1-flash-lite",
-        )
-        for (model in models) {
-            val ep = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
-            val res = runCatching {
-                val req = Request.Builder()
-                    .url(ep)
-                    .post(body.toRequestBody(jsonMediaType))
-                    .header("Content-Type", "application/json")
-                    .build()
-                geminiOkHttp.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val raw = resp.body?.string() ?: return@use null
-                    val root = json.parseToJsonElement(raw).jsonObject
-                    val parts = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
-                        ?.get("content")?.jsonObject
-                        ?.get("parts")?.jsonArray
-                    parts?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
-                        ?.joinToString("\n")
-                        ?.trim()
-                }
-            }.getOrNull()
-            val firstLine = res?.lines()?.firstOrNull()?.trim().orEmpty()
-            if (firstLine.isNotEmpty() &&
-                !firstLine.equals("UNKNOWN", ignoreCase = true) &&
-                !firstLine.equals("SILENCE", ignoreCase = true) &&
-                !firstLine.contains("cannot identify", ignoreCase = true)
-            ) {
-                return@withContext firstLine
+        val body = """{"model":"gemini-3.6-flash","contents":[{"role":"user","parts":[{"text":"$escapedPrompt"},{"inline_data":{"mime_type":"audio/wav","data":"$b64"}}]}],"generationConfig":{"temperature":0.1}}"""
+        val res = runCatching {
+            val req = Request.Builder()
+                .url(workerGeminiEndpoint)
+                .post(body.toRequestBody(jsonMediaType))
+                .header("Content-Type", "application/json")
+                .header("X-VibeNova-Client", "vibenova-android")
+                .build()
+            geminiOkHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val raw = resp.body?.string() ?: return@use null
+                val root = json.parseToJsonElement(raw).jsonObject
+                val parts = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                    ?.get("content")?.jsonObject
+                    ?.get("parts")?.jsonArray
+                parts?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+                    ?.joinToString("\n")
+                    ?.trim()
             }
+        }.getOrNull()
+        val firstLine = res?.lines()?.firstOrNull()?.trim().orEmpty()
+        if (firstLine.isNotEmpty() &&
+            !firstLine.equals("UNKNOWN", ignoreCase = true) &&
+            !firstLine.equals("SILENCE", ignoreCase = true) &&
+            !firstLine.contains("cannot identify", ignoreCase = true)
+        ) {
+            firstLine
+        } else {
+            null
         }
-        null
     }
 
     /**
@@ -247,48 +238,37 @@ class LyricsRepository(private val okHttp: OkHttpClient) {
      */
     suspend fun identifySongFromHeardLyrics(heardSnippet: String): String? = withContext(Dispatchers.IO) {
         val clean = heardSnippet.trim()
-        if (clean.length < 3 || BuildConfig.GEMINI_API_KEY.isBlank()) return@withContext null
+        if (clean.length < 3) return@withContext null
         val prompt = "A user sang or played this snippet of a song: \"$clean\". " +
             "Identify the most likely song and reply with ONLY: Song Title - Artist Name (nothing else)."
         callGeminiPrompt(prompt)?.lines()?.firstOrNull()?.trim()?.takeIf { it.isNotBlank() }
     }
 
     private fun callGeminiPrompt(prompt: String): String? {
-        val apiKey = BuildConfig.GEMINI_API_KEY
-        if (apiKey.isBlank()) return null
         val escaped = prompt
             .replace("\\", "\\\\")
             .replace("\"", "\\\"")
             .replace("\n", "\\n")
-        val body = """{"contents":[{"role":"user","parts":[{"text":"$escaped"}]}],"generationConfig":{"temperature":0.05,"maxOutputTokens":1536}}"""
-        val models = listOf(
-            "gemini-3.1-flash-lite",
-            "gemini-3-flash-preview",
-            "gemini-3.6-flash",
-        )
-        for (model in models) {
-            val ep = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
-            val res = runCatching {
-                val req = Request.Builder()
-                    .url(ep)
-                    .post(body.toRequestBody(jsonMediaType))
-                    .header("Content-Type", "application/json")
-                    .build()
-                geminiOkHttp.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val raw = resp.body?.string() ?: return@use null
-                    val root = json.parseToJsonElement(raw).jsonObject
-                    val parts = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
-                        ?.get("content")?.jsonObject
-                        ?.get("parts")?.jsonArray
-                    parts?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
-                        ?.joinToString("\n")
-                        ?.trim()
-                }
-            }.getOrNull()
-            if (!res.isNullOrBlank()) return res
-        }
-        return null
+        val body = """{"model":"gemini-3.1-flash-lite","contents":[{"role":"user","parts":[{"text":"$escaped"}]}],"generationConfig":{"temperature":0.05,"maxOutputTokens":1536}}"""
+        return runCatching {
+            val req = Request.Builder()
+                .url(workerGeminiEndpoint)
+                .post(body.toRequestBody(jsonMediaType))
+                .header("Content-Type", "application/json")
+                .header("X-VibeNova-Client", "vibenova-android")
+                .build()
+            geminiOkHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val raw = resp.body?.string() ?: return@use null
+                val root = json.parseToJsonElement(raw).jsonObject
+                val parts = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                    ?.get("content")?.jsonObject
+                    ?.get("parts")?.jsonArray
+                parts?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+                    ?.joinToString("\n")
+                    ?.trim()
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
     private fun cleanQueryTitle(raw: String): String {

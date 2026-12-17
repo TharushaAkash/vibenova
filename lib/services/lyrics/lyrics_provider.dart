@@ -384,22 +384,19 @@ class KuGouLyricsProvider implements LyricsProvider {
 
 /// Tier 3: Gemini AI lyrics fallback when standard lyrics providers have no match.
 class GeminiAiLyricsProvider implements LyricsProvider {
-  GeminiAiLyricsProvider({Dio? dio, String? apiKey})
+  static const String workerEndpoint =
+      'https://vibenova-ai-proxy.tharushaakasha22.workers.dev/gemini';
+
+  GeminiAiLyricsProvider({Dio? dio})
       : _dio = dio ??
             Dio(
               BaseOptions(
                 connectTimeout: const Duration(seconds: 10),
                 receiveTimeout: const Duration(seconds: 25),
               ),
-            ),
-        _apiKey = apiKey ??
-            const String.fromEnvironment(
-              'GEMINI_API_KEY',
-              defaultValue: '',
             );
 
   final Dio _dio;
-  final String _apiKey;
 
   @override
   String get name => 'geminiAi';
@@ -409,7 +406,6 @@ class GeminiAiLyricsProvider implements LyricsProvider {
     MusicTrack track, {
     Duration timeout = const Duration(milliseconds: 18000),
   }) async {
-    if (_apiKey.isEmpty) return null;
     final cleanTitle = _cleanLyricsTitle(track.title);
     final cleanArtist = track.artistDisplay.split(',').first.trim();
     final durSec = (track.durationMs / 1000).round();
@@ -515,79 +511,74 @@ class GeminiAiLyricsProvider implements LyricsProvider {
   }
 
   /// Real Multimodal Audio Song Recognition (Samsung/Shazam-style):
-  /// Sends recorded WAV microphone audio directly to Gemini multimodal models.
+  /// Sends recorded WAV microphone audio via Cloudflare Worker proxy.
   Future<String?> identifySongFromAudioWav(List<int> wavBytes) async {
-    if (_apiKey.isEmpty || wavBytes.length < 4000) return null;
+    if (wavBytes.length < 4000) return null;
     final b64 = base64Encode(wavBytes);
     const prompt =
         'Listen carefully to this audio recording of music (it may be a song playing from a speaker, singing, or humming in English, Sinhala, Tamil, Hindi, or any language). '
         'Identify the exact Song Title and Artist Name. '
         'If you recognize the song, reply with ONLY: Song Title - Artist Name (one single line, no extra text). '
         'If it is silence, noise, or you cannot identify the song, reply with ONLY: UNKNOWN';
-    const models = [
-      'gemini-3.6-flash',
-      'gemini-3-flash-preview',
-      'gemini-3.1-flash-lite',
-    ];
-    for (final model in models) {
-      final ep =
-          'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$_apiKey';
-      try {
-        final resp = await _dio
-            .post<Map<String, dynamic>>(
-              ep,
-              data: {
-                'contents': [
-                  {
-                    'role': 'user',
-                    'parts': [
-                      {'text': prompt},
-                      {
-                        'inline_data': {
-                          'mime_type': 'audio/wav',
-                          'data': b64,
-                        },
+    try {
+      final resp = await _dio
+          .post<Map<String, dynamic>>(
+            workerEndpoint,
+            data: {
+              'model': 'gemini-3.6-flash',
+              'contents': [
+                {
+                  'role': 'user',
+                  'parts': [
+                    {'text': prompt},
+                    {
+                      'inline_data': {
+                        'mime_type': 'audio/wav',
+                        'data': b64,
                       },
-                    ],
-                  },
-                ],
-                'generationConfig': {'temperature': 0.1},
+                    },
+                  ],
+                },
+              ],
+              'generationConfig': {'temperature': 0.1},
+            },
+            options: Options(
+              headers: const {
+                'Content-Type': 'application/json',
+                'X-VibeNova-Client': 'vibenova-desktop',
               },
-              options: Options(
-                headers: const {'Content-Type': 'application/json'},
-                validateStatus: (_) => true,
-              ),
-            )
-            .timeout(const Duration(seconds: 25));
-        if (resp.statusCode != 200 || resp.data == null) continue;
-        final candidates = resp.data!['candidates'] as List?;
-        final content = candidates?.firstOrNull is Map
-            ? (candidates!.first as Map)['content'] as Map?
-            : null;
-        final parts = content?['parts'] as List?;
-        if (parts == null) continue;
-        final text = parts
-            .whereType<Map>()
-            .map((p) => p['text'] as String?)
-            .whereType<String>()
-            .join('\n')
-            .trim();
-        final firstLine = text.split('\n').first.trim();
-        if (firstLine.isNotEmpty &&
-            firstLine.toUpperCase() != 'UNKNOWN' &&
-            firstLine.toUpperCase() != 'SILENCE' &&
-            !firstLine.toLowerCase().contains('cannot identify')) {
-          return firstLine;
-        }
-      } catch (_) {}
-    }
+              validateStatus: (_) => true,
+            ),
+          )
+          .timeout(const Duration(seconds: 25));
+      if (resp.statusCode != 200 || resp.data == null) return null;
+      final candidates = resp.data!['candidates'] as List?;
+      final content = candidates?.firstOrNull is Map
+          ? (candidates!.first as Map)['content'] as Map?
+          : null;
+      final parts = content?['parts'] as List?;
+      if (parts == null) return null;
+      final text = parts
+          .whereType<Map>()
+          .map((p) => p['text'] as String?)
+          .whereType<String>()
+          .join('\n')
+          .trim();
+      final firstLine = text.split('\n').first.trim();
+      if (firstLine.isNotEmpty &&
+          firstLine.toUpperCase() != 'UNKNOWN' &&
+          firstLine.toUpperCase() != 'SILENCE' &&
+          !firstLine.toLowerCase().contains('cannot identify')) {
+        return firstLine;
+      }
+    } catch (_) {}
     return null;
   }
 
   /// Identifies a song's Title & Artist from a heard/typed lyric snippet (Song Search).
   Future<String?> identifySongFromSnippet(String snippet) async {
     final clean = snippet.trim();
-    if (clean.length < 3 || _apiKey.isEmpty) return null;
+    if (clean.length < 3) return null;
     final prompt =
         'A user sang, hummed, or remembered these lyrics: "$clean". '
         'Identify the most likely song and reply with ONLY: Song Title - Artist Name';
@@ -599,55 +590,49 @@ class GeminiAiLyricsProvider implements LyricsProvider {
     String prompt, {
     Duration timeout = const Duration(seconds: 25),
   }) async {
-    if (_apiKey.isEmpty) return null;
-    const models = [
-      'gemini-3.1-flash-lite',
-      'gemini-3-flash-preview',
-      'gemini-3.6-flash',
-    ];
-    for (final model in models) {
-      final ep =
-          'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$_apiKey';
-      try {
-        final resp = await _dio
-            .post<Map<String, dynamic>>(
-              ep,
-              data: {
-                'contents': [
-                  {
-                    'role': 'user',
-                    'parts': [
-                      {'text': prompt},
-                    ],
-                  },
-                ],
-                'generationConfig': {
-                  'temperature': 0.05,
-                  'maxOutputTokens': 1536,
+    try {
+      final resp = await _dio
+          .post<Map<String, dynamic>>(
+            workerEndpoint,
+            data: {
+              'model': 'gemini-3.1-flash-lite',
+              'contents': [
+                {
+                  'role': 'user',
+                  'parts': [
+                    {'text': prompt},
+                  ],
                 },
+              ],
+              'generationConfig': {
+                'temperature': 0.05,
+                'maxOutputTokens': 1536,
               },
-              options: Options(
-                headers: const {'Content-Type': 'application/json'},
-                validateStatus: (_) => true,
-              ),
-            )
-            .timeout(timeout);
-        if (resp.statusCode != 200 || resp.data == null) continue;
-        final candidates = resp.data!['candidates'] as List?;
-        final content = candidates?.firstOrNull is Map
-            ? (candidates!.first as Map)['content'] as Map?
-            : null;
-        final parts = content?['parts'] as List?;
-        if (parts == null) continue;
-        final text = parts
-            .whereType<Map>()
-            .map((p) => p['text'] as String?)
-            .whereType<String>()
-            .join('\n')
-            .trim();
-        if (text.isNotEmpty) return text;
-      } catch (_) {}
-    }
+            },
+            options: Options(
+              headers: const {
+                'Content-Type': 'application/json',
+                'X-VibeNova-Client': 'vibenova-desktop',
+              },
+              validateStatus: (_) => true,
+            ),
+          )
+          .timeout(timeout);
+      if (resp.statusCode != 200 || resp.data == null) return null;
+      final candidates = resp.data!['candidates'] as List?;
+      final content = candidates?.firstOrNull is Map
+          ? (candidates!.first as Map)['content'] as Map?
+          : null;
+      final parts = content?['parts'] as List?;
+      if (parts == null) return null;
+      final text = parts
+          .whereType<Map>()
+          .map((p) => p['text'] as String?)
+          .whereType<String>()
+          .join('\n')
+          .trim();
+      if (text.isNotEmpty) return text;
+    } catch (_) {}
     return null;
   }
 }

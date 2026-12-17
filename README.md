@@ -10,6 +10,11 @@
 [![Android](https://img.shields.io/badge/Android-Kotlin%20%2B%20Jetpack%20Compose%20%2B%20Media3-3DDC84?style=for-the-badge&logo=android&logoColor=white)](vibenova_android/)
 [![Desktop](https://img.shields.io/badge/Windows-Flutter%20%2B%20libmpv-02569B?style=for-the-badge&logo=flutter&logoColor=white)](lib/)
 [![Privacy](https://img.shields.io/badge/Privacy-100%25%20Local--First%20%7C%20No%20Login-8A56FF?style=for-the-badge)](#security--privacy)
+[![Download VibeNova](https://img.shields.io/sourceforge/dm/vibenova.svg)](https://sourceforge.net/projects/vibenova/files/latest/download)
+
+<br />
+
+[![Download VibeNova](https://a.fsdn.com/con/app/sf-download-button)](https://sourceforge.net/projects/vibenova/files/latest/download)
 
 <br />
 
